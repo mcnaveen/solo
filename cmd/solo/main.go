@@ -1,0 +1,277 @@
+// Command solo makes, runs and builds Solo apps.
+package main
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	solo "github.com/mcnaveen/go-framework"
+)
+
+//go:embed all:template
+var template embed.FS
+
+const usage = `Solo %s (beta)
+
+  solo new <folder>   Make a new app
+  solo dev            Run the app of this folder, with hot reload
+  solo build          Build the app of this folder as one program in bin
+`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:]); err != nil && ctx.Err() == nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		fmt.Printf(usage, solo.Version)
+		return nil
+	}
+	switch args[0] {
+	case "new":
+		return create(args[1:])
+	case "dev":
+		return dev(ctx)
+	case "build":
+		return build(ctx)
+	}
+	fmt.Printf(usage, solo.Version)
+	return fmt.Errorf("unknown command %q", args[0])
+}
+
+// --- new
+
+// frameworkFolder finds the source of Solo on this computer. The beta is not in a package
+// registry, so a new app points to this folder.
+func frameworkFolder() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Dir(filepath.Dir(filepath.Dir(file)))
+}
+
+func create(args []string) error {
+	flags := flag.NewFlagSet("new", flag.ContinueOnError)
+	framework := flags.String("framework", frameworkFolder(), "folder with the source of Solo")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 1 {
+		return errors.New("give one folder name after the flags, for example: solo new my-app")
+	}
+	if _, err := os.Stat(filepath.Join(*framework, "react", "package.json")); err != nil {
+		return fmt.Errorf("%s is not the source of Solo, set it with --framework", *framework)
+	}
+	source, err := filepath.Abs(*framework)
+	if err != nil {
+		return err
+	}
+	dir, err := filepath.Abs(flags.Arg(0))
+	if err != nil {
+		return err
+	}
+	name := filepath.Base(dir)
+	if !regexp.MustCompile(`^[a-z][a-z0-9-]*$`).MatchString(name) {
+		return errors.New("the folder name can have only small letters, numbers and dashes")
+	}
+	if list, err := os.ReadDir(dir); err == nil && len(list) > 0 {
+		return fmt.Errorf("%s is not empty", dir)
+	}
+	fill := strings.NewReplacer("{{name}}", name, "{{framework}}", filepath.ToSlash(source))
+	err = fs.WalkDir(template, "template", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		to := filepath.Join(dir, filepath.FromSlash(strings.TrimSuffix(strings.TrimPrefix(path, "template"), ".tmpl")))
+		if d.IsDir() {
+			return os.MkdirAll(to, 0o755)
+		}
+		data, err := template.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(to, []byte(fill.Replace(string(data))), 0o644)
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Made %s. Next:\n\n  cd %s\n  go mod tidy\n  (cd web && pnpm install)\n  solo dev\n", name, flags.Arg(0))
+	return nil
+}
+
+// --- dev and build
+
+func vite(ctx context.Context, args ...string) (*exec.Cmd, error) {
+	name := "vite"
+	if runtime.GOOS == "windows" {
+		name += ".cmd"
+	}
+	bin, err := filepath.Abs(filepath.Join("web", "node_modules", ".bin", name))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(bin); err != nil {
+		return nil, errors.New("web/node_modules has no vite. Run this in the folder of the app, after pnpm install in web")
+	}
+	cmd := command(ctx, bin, args...)
+	cmd.Dir = "web"
+	return cmd, nil
+}
+
+func command(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if runtime.GOOS != "windows" {
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+		cmd.WaitDelay = 3 * time.Second
+	}
+	return cmd
+}
+
+func build(ctx context.Context) error {
+	web, err := vite(ctx, "build")
+	if err != nil {
+		return err
+	}
+	if err := web.Run(); err != nil {
+		return err
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	out := filepath.Join("bin", filepath.Base(dir))
+	if os.Getenv("GOOS") == "windows" || os.Getenv("GOOS") == "" && runtime.GOOS == "windows" {
+		out += ".exe"
+	}
+	cmd := command(ctx, "go", "build", "-trimpath", "-ldflags=-s -w", "-o", out, ".")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	info, err := os.Stat(out)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Made %s (%.1f MB)\n", out, float64(info.Size())/1e6)
+	return nil
+}
+
+func dev(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	address := free.Addr().String()
+	free.Close()
+	_, port, _ := net.SplitHostPort(address)
+	web, err := vite(ctx, "--host", "127.0.0.1", "--port", port, "--strictPort", "--logLevel", "warn", "--clearScreen", "false")
+	if err != nil {
+		return err
+	}
+	if err := web.Start(); err != nil {
+		return err
+	}
+	webDone := make(chan error, 1)
+	go func() { webDone <- web.Wait() }()
+	defer func() { stop(); <-webDone }()
+	for i := 0; ; i++ {
+		if res, err := http.Get("http://" + address + "/@vite/client"); err == nil {
+			res.Body.Close()
+			break
+		}
+		if i == 100 {
+			return errors.New("the Vite dev server did not start")
+		}
+		select {
+		case err := <-webDone:
+			webDone <- err
+			return errors.New("the Vite dev server stopped")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+
+	tmp, err := os.MkdirTemp("", "solo-dev")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	stopApp := func() {}
+	defer func() { stopApp() }()
+	last := ""
+	for n := 0; ; {
+		if now := goFiles(); now != last {
+			last = now
+			n++
+			bin := filepath.Join(tmp, fmt.Sprintf("app%d", n))
+			if runtime.GOOS == "windows" {
+				bin += ".exe"
+			}
+			// The old program stays when the new code has a mistake.
+			if err := command(ctx, "go", "build", "-o", bin, ".").Run(); err == nil {
+				stopApp()
+				appCtx, cancel := context.WithCancel(ctx)
+				app := command(appCtx, bin)
+				app.Env = append(os.Environ(), "SOLO_DEV=http://"+address)
+				if err := app.Start(); err != nil {
+					cancel()
+					return err
+				}
+				done := make(chan struct{})
+				go func() { app.Wait(); close(done) }()
+				stopApp = func() { cancel(); <-done }
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-webDone:
+			webDone <- err
+			return errors.New("the Vite dev server stopped")
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+}
+
+// goFiles describes the Go source of the app. The text changes when a file changes.
+func goFiles() string {
+	var b strings.Builder
+	filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != "." && (path == "web" || d.Name() == "node_modules" || strings.HasPrefix(d.Name(), ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".go") || path == "go.mod" {
+			if info, err := d.Info(); err == nil {
+				fmt.Fprintln(&b, path, info.ModTime().UnixNano(), info.Size())
+			}
+		}
+		return nil
+	})
+	return b.String()
+}

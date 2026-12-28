@@ -1,0 +1,17 @@
+{
+  "name": "solo-react",
+  "version": "0.1.0-beta.1",
+  "private": true,
+  "description": "The React and Vite part of Solo",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./vite": { "types": "./vite.d.ts", "default": "./vite.js" }
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "vite": "^8.0.0"
+  }
+}

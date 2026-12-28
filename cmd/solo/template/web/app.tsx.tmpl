@@ -1,0 +1,14 @@
+import type { ReactNode } from "react"
+import { Link, usePage } from "solo-react"
+import "./app.css"
+
+/** Goes around every page. It stays when the visitor opens another page. */
+export default function App({ children }: { children: ReactNode }) {
+  const { loading } = usePage()
+  return (
+    <div className="app" aria-busy={loading}>
+      <header><Link href="/">{{name}}</Link></header>
+      <main>{children}</main>
+    </div>
+  )
+}

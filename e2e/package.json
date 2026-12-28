@@ -1,0 +1,7 @@
+{
+  "name": "solo-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node test.mjs" },
+  "dependencies": { "playwright-core": "^1.57.0" }
+}
