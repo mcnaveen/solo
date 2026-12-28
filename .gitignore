@@ -2,3 +2,4 @@ node_modules/
 dist/
 /bin/
 .DS_Store
+!/cmd/solo/template/web/dist/
