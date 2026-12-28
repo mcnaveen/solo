@@ -136,6 +136,11 @@ Use a normal HTML form and a `POST` handler that ends with `http.Redirect(w, r, 
 
 ### How it works
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/program-dark.svg">
+  <img src=".github/program-light.svg" width="840" alt="One program, bin/my-app, contains the Go server, the JavaScript engine, the React pages and the web files. It sends HTML to the browser, and then React starts there.">
+</picture>
+
 1. `vite build` makes two builds: files for the browser, and one `ssr.js` with all pages. Go puts both in the program.
 2. For a request, Go runs your loader and turns the props into JSON.
 3. An engine from a small pool runs `ssr.js`, and React gives the HTML back.
