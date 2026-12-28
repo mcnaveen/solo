@@ -1,7 +1,7 @@
 // Tests a new starter app in Chrome: first as one built program, then with "solo dev".
 // Needs Go, pnpm and Chrome. Run: pnpm install && pnpm test
 import { execFileSync, spawn } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { chromium } from "playwright-core"
@@ -43,6 +43,48 @@ const edit = (file, from, to) => {
   const text = readFileSync(name, "utf8")
   if (!text.includes(from)) throw new Error(`${file} has no ${from}`)
   writeFileSync(name, text.replace(from, to))
+}
+
+// Adds pages with layouts to the starter app: docs/layout.tsx, and docs/guide/layout.tsx inside it.
+function addLayouts() {
+  const files = {
+    "docs/layout.tsx": `import { useState, type ReactNode } from "react"
+import { Link } from "solo-react"
+import "./layout.css"
+export default function DocsLayout({ user, children }: { user: string; children: ReactNode }) {
+  const [count, setCount] = useState(0)
+  return (
+    <section id="docs">
+      <p>Docs for {user}</p>
+      <button onClick={() => setCount(count + 1)}>Count {count}</button>
+      <nav><Link href="/docs">Index</Link> <Link href="/docs/guide/one">One</Link> <Link href="/docs/guide/two">Two</Link></nav>
+      {children}
+    </section>
+  )
+}`,
+    "docs/layout.css": "#docs h1 { color: rgb(255, 0, 0) }",
+    "docs/index.tsx": `export default function Docs() { return <h1>Docs index</h1> }`,
+    "docs/guide/layout.tsx": `import type { ReactNode } from "react"
+export default function GuideLayout({ step, children }: { step: string; children: ReactNode }) {
+  return <div id="guide"><p>Step {step}</p>{children}</div>
+}`,
+    "docs/guide/step.css": "#docs h1 { color: rgb(0, 0, 255) }",
+    "docs/guide/step.tsx": `import { useState } from "react"
+import "./step.css"
+export default function Step({ step }: { step: string }) {
+  const [open, setOpen] = useState(false)
+  return <><h1>Guide {step}</h1><button onClick={() => setOpen(true)}>{open ? "Opened" : "Closed"}</button></>
+}`,
+  }
+  mkdirSync(path.join(dir, "web/pages/docs/guide"), { recursive: true })
+  for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, "web/pages", name), text)
+  edit("main.go", "\t// A normal HTML form.", `	app.Page("/docs", "docs/index", func(r *http.Request) (solo.Page, error) {
+		return solo.Page{Title: "Docs", Props: map[string]any{"user": "Ann"}}, nil
+	})
+	app.Page("/docs/guide/{step}", "docs/guide/step", func(r *http.Request) (solo.Page, error) {
+		return solo.Page{Title: "Guide", Props: map[string]any{"user": "Ann", "step": r.PathValue("step")}}, nil
+	})
+	// A normal HTML form.`)
 }
 
 const browser = await chromium.launch({ channel: "chrome" })
@@ -118,6 +160,41 @@ async function program() {
     await until(async () => Math.abs((await p.evaluate(() => scrollY)) - before) < 2)
     return before > 200
   })
+  await check("the server draws the layouts around the page", async () => {
+    const html = await (await fetch(A + "/docs/guide/one")).text()
+    const parts = ["<main>", 'id="docs"', "Docs for", 'id="guide"', "Guide <!-- -->one</h1>"].map((s) => html.indexOf(s))
+    const outside = await (await fetch(A)).text()
+    return parts.every((at, i) => at > (parts[i - 1] ?? -1)) && !outside.includes('id="docs"')
+  })
+  await check("a layout keeps its state, and the page does not", async () => {
+    await p.goto(A + "/docs")
+    const loads = p.loads
+    await p.getByRole("button", { name: "Count 0" }).click()
+    await p.getByRole("link", { name: "One" }).click()
+    await p.getByRole("heading", { name: "Guide one" }).waitFor()
+    await p.getByText("Step one").waitFor()
+    await p.getByRole("button", { name: "Closed" }).click()
+    await p.getByRole("link", { name: "Two" }).click()
+    await p.getByRole("heading", { name: "Guide two" }).waitFor()
+    await p.getByRole("button", { name: "Closed" }).waitFor()
+    await p.getByRole("button", { name: "Count 1" }).waitFor()
+    await p.getByRole("link", { name: "Index" }).click()
+    await p.getByRole("heading", { name: "Docs index" }).waitFor()
+    return (await p.locator("#guide").count()) === 0 && (await p.getByRole("button", { name: "Count 1" }).isVisible()) && p.loads === loads
+  })
+  await check("the styles of a page win over the styles of its layout", async () => {
+    const color = () => p.locator("#docs h1").evaluate((e) => getComputedStyle(e).color)
+    await p.goto(A + "/docs/guide/one")
+    const full = await color()
+    await p.goto(A)
+    await p.evaluate(() => { // the starter page has no link to the docs
+      const link = document.querySelector("header a")
+      link.setAttribute("href", "/docs/guide/two")
+      link.click()
+    })
+    await p.getByRole("heading", { name: "Guide two" }).waitFor()
+    return full === "rgb(0, 0, 255)" && (await color()) === full
+  })
   await check("no errors in the browser or on the server", () => {
     if (p.problems.length) throw new Error(p.problems.join("; "))
     if (app.text.includes("solo:")) throw new Error(app.text)
@@ -155,6 +232,16 @@ async function development() {
     await d.goto(B)
     await until(() => d.getByAltText("dot").evaluate((e) => e.naturalWidth === 8))
   })
+  await check("a change in a layout shows without a reload, and the state stays", async () => {
+    await d.goto(B + "/docs/guide/one")
+    const loads = d.loads
+    await d.getByRole("button", { name: "Count 0" }).click()
+    await d.getByRole("button", { name: "Count 1" }).waitFor()
+    edit("web/pages/docs/layout.tsx", "Docs for", "Manual for")
+    await d.getByText("Manual for Ann").waitFor()
+    await until(async () => (await (await fetch(B + "/docs/guide/one")).text()).includes("Manual for"))
+    return (await d.getByRole("button", { name: "Count 1" }).isVisible()) && d.loads === loads
+  })
   await check("no errors in dev", () => {
     if (d.problems.length) throw new Error(d.problems.join("; "))
   })
@@ -188,6 +275,7 @@ try {
   run(source, solo, "new", dir)
   run(dir, "go", "mod", "tidy")
   run(path.join(dir, "web"), "pnpm", "install", "--reporter=silent")
+  addLayouts()
   await check("types are correct", () => run(path.join(dir, "web"), "pnpm", "run", "check-types"))
   await check("solo new keeps a folder that has files", () => {
     try { execFileSync(solo, ["new", dir], { stdio: "ignore" }) } catch { return true }

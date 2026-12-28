@@ -155,10 +155,14 @@ func (a *App) load(dist fs.FS) error {
 
 // Page adds a route. The pattern is the same as for http.ServeMux, for example "/posts/{id}".
 // Only GET and HEAD requests come here. The component is a file name in web/pages without
-// ".tsx". Like ServeMux, Page panics on a mistake, here also when the file does not exist.
+// ".tsx". Each layout.tsx in the folders of the component goes around it and gets the same
+// props. Like ServeMux, Page panics on a mistake, here also when the file does not exist.
 func (a *App) Page(pattern, component string, load Loader) {
 	if strings.Contains(pattern, " ") {
 		panic("solo: a page pattern has no method: " + pattern)
+	}
+	if path.Base(component) == "layout" {
+		panic("solo: " + component + ".tsx is a layout, so it cannot be a page")
 	}
 	if a.draw != nil && !a.draw.pages[component] {
 		panic(fmt.Sprintf("solo: web/pages/%s.tsx does not exist in the web build", component))

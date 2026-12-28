@@ -60,7 +60,7 @@ After a change in the `react` folder of Solo, run `pnpm install --force` in `web
 - **The server has only a part of the browser APIs.** `Intl`, `toLocaleString`, `fetch` and `window` give an error on the server. Some npm packages need them. The page then shows without server HTML.
 - **No streaming, no React Server Components, no server actions.** Go must have all data before the page starts. `lazy` and components that wait show only their fallback on the server.
 - **Props have no shared types.** You write the TypeScript types by hand, and nothing checks them against Go.
-- **Routes are only in Go.** There is no file router and there are no nested layouts, only one `app.tsx` around all pages.
+- **Routes are only in Go.** There is no file router. Layouts come from folders, but a layout has no loader of its own.
 - **You still need Node.js to build.** Only the server is free of it.
 - **Module state stays between visitors.** The server uses an engine again, so never keep data of a visitor in a global variable.
 - **New and not proven.** One starter app tests it. No large site uses this package.
@@ -81,7 +81,7 @@ After a change in the `react` folder of Solo, run `pnpm install --force` in `web
 
 | Part | State |
 | --- | --- |
-| Server drawing, hydration, links, forms, cache, 404 and 500 pages | Works, has tests |
+| Server drawing, hydration, layouts, links, forms, cache, 404 and 500 pages | Works, has tests |
 | `solo new`, `solo dev`, `solo build` | Works, tested on macOS. It compiles for Windows and Linux, but nobody ran it there |
 | Browsers | Tested in Chrome only |
 | CSS in `solo dev` | Can show a short flash without styles. The built app does not have this |
@@ -100,6 +100,7 @@ main.go               routes and data
 web/app.tsx           goes around every page (optional)
 web/pages/note.tsx    the page "note"
 web/pages/blog/post.tsx   the page "blog/post"
+web/pages/blog/layout.tsx goes around every page in "blog" (optional)
 web/pages/404.tsx     for solo.ErrNotFound and unknown addresses
 web/pages/500.tsx     for all other errors
 web/public/           files with a fixed address, for example favicon.svg
@@ -129,6 +130,23 @@ web/public/           files with a fixed address, for example favicon.svg
 | `navigate(to)`, `refresh()` | The same from code. `refresh` gets new props for this page |
 | `usePage()` | `url`, `component` and `loading` |
 | `<ClientOnly>{() => ...}</ClientOnly>` | Draws only in the browser, for example a local date |
+
+### Layouts
+
+A file with the name `layout.tsx` goes around all pages in its folder and in the folders below it. `app.tsx` stays the outer one.
+
+```tsx
+// web/pages/blog/layout.tsx
+export default function BlogLayout({ user, children }: { user: User; children: ReactNode }) {
+  return <><Sidebar user={user} />{children}</>
+}
+```
+
+- A layout gets **the same props as the page**. Each loader in the folder must give what the layout needs. Use a Go function for the shared part.
+- A layout keeps its state while the visitor stays in its folder. The page starts new.
+- The folder of the file counts, not the address. The page `blog.tsx` is not in the folder `blog`, but `blog/index.tsx` is.
+- The pages `404` and `500` do not get the layout of a folder.
+- `layout` is a reserved name, so it cannot be a page.
 
 ### Forms
 

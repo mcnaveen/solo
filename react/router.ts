@@ -1,4 +1,4 @@
-import { createContext, type ComponentType } from "react"
+import { createContext, type ComponentType, type ReactNode } from "react"
 
 export interface View {
   component: string
@@ -17,9 +17,17 @@ export interface PageState {
 
 export type PageComponent = ComponentType<Record<string, unknown>>
 
-export interface State {
-  view: View
+/** A layout gets the props of the page, and the page as children. */
+export type LayoutComponent = ComponentType<Record<string, unknown> & { children: ReactNode }>
+
+/** The code of one page. The outer layout is the first. */
+export interface PageCode {
   Page: PageComponent
+  layouts: { file: string; Layout: LayoutComponent }[]
+}
+
+export interface State extends PageCode {
+  view: View
   loading: boolean
 }
 
@@ -28,7 +36,7 @@ export const PageContext = createContext<PageState>({ url: "/", component: "", l
 type Mode = "push" | "replace" | "back"
 
 let state: State | undefined
-let loadPage: (component: string) => Promise<PageComponent>
+let loadPage: (component: string) => Promise<PageCode>
 let turn = 0
 const listeners = new Set<() => void>()
 
@@ -72,14 +80,14 @@ export async function visit(to: string, mode: Mode) {
     const view: unknown = await response.json()
     // After a deploy the old scripts do not fit the new data.
     if (!isView(view) || view.build !== current.view.build) return full()
-    const Page = await loadPage(view.component)
+    const code = await loadPage(view.component)
     if (mine !== turn) return
     const href = view.url + (response.redirected ? "" : target.hash)
     const scroll = mode === "back" ? savedScroll(history.state) : mode === "replace" && samePage ? scrollY : 0
     if (mode === "push") history.pushState({ scroll }, "", href)
     else history.replaceState({ scroll }, "", href)
     document.title = view.title
-    setState({ view, Page, loading: false })
+    setState({ view, ...code, loading: false })
     requestAnimationFrame(() => {
       const anchor = mode !== "back" && target.hash ? document.getElementById(decodeURIComponent(target.hash.slice(1))) : null
       if (anchor) anchor.scrollIntoView()
@@ -90,7 +98,7 @@ export async function visit(to: string, mode: Mode) {
   }
 }
 
-export function startRouter(first: State, load: (component: string) => Promise<PageComponent>) {
+export function startRouter(first: State, load: (component: string) => Promise<PageCode>) {
   state = first
   loadPage = load
   history.scrollRestoration = "manual"

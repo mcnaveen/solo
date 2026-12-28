@@ -14,7 +14,7 @@ import (
 )
 
 const fakeBuild = `
-globalThis.soloPages = ["home", "404", "500", "broken", "slow", "deep"]
+globalThis.soloPages = ["home", "404", "500", "broken", "slow", "deep", "docs/guide/start"]
 let count = 0
 globalThis.soloRender = (component, url, props) => {
   props = JSON.parse(props)
@@ -50,6 +50,10 @@ func newTest(t *testing.T, script string) (*App, *logs) {
 			"client.ts": {"file": "assets/client-1.js", "isEntry": true, "imports": ["_react.js"], "css": ["assets/app-1.css"]},
 			"_react.js": {"file": "assets/react-1.js"},
 			"pages/home.tsx": {"file": "assets/home-1.js", "imports": ["_react.js"], "css": ["assets/home-1.css"]},
+			"pages/layout.tsx": {"file": "assets/root-1.js", "css": ["assets/root-1.css"]},
+			"pages/docs/layout.tsx": {"file": "assets/docs-1.js", "css": ["assets/docs-1.css"]},
+			"pages/docs/guide/start.tsx": {"file": "assets/start-1.js", "css": ["assets/start-1.css"]},
+			"pages/other/layout.tsx": {"file": "assets/other-1.js"},
 			"pages/note.tsx": {"file": "assets/note-1.js"}}`)},
 		"client/assets/client-1.js": {Data: []byte("client")},
 		"client/robots.txt":         {Data: []byte("robots")},
@@ -102,6 +106,27 @@ func TestDocument(t *testing.T) {
 	}
 	if len(w.Header().Values("Set-Cookie")) != 2 {
 		t.Error("cookies are lost")
+	}
+}
+
+func TestLayoutFiles(t *testing.T) {
+	a, _ := newTest(t, fakeBuild)
+	styles, scripts := a.assets.forPage("docs/guide/start") // docs/guide has no layout
+	if got := strings.Join(styles, " "); got != "assets/app-1.css assets/root-1.css assets/docs-1.css assets/start-1.css" {
+		t.Errorf("wrong styles or order: %s", got)
+	}
+	if got := strings.Join(scripts, " "); got != "assets/client-1.js assets/react-1.js assets/root-1.js assets/docs-1.js assets/start-1.js" {
+		t.Errorf("wrong scripts or order: %s", got)
+	}
+	for _, name := range []string{"layout", "docs/layout"} {
+		func() {
+			defer func() {
+				if r := recover(); r == nil || !strings.Contains(fmt.Sprint(r), "is a layout") {
+					t.Errorf("%s as a page: %v", name, r)
+				}
+			}()
+			a.Page("/x", name, props(nil))
+		}()
 	}
 }
 

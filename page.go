@@ -163,6 +163,13 @@ func (m manifest) forPage(component string) (styles, scripts []string) {
 			add(key)
 		}
 	}
+	add("pages/layout.tsx")
+	// The layouts come first, so the styles of the page win.
+	for i, c := range component {
+		if c == '/' {
+			add("pages/" + component[:i] + "/layout.tsx")
+		}
+	}
 	add("pages/" + component + ".tsx")
 	return styles, scripts
 }

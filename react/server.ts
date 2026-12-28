@@ -1,10 +1,11 @@
 /// <reference types="vite/client" />
 import { renderToString } from "react-dom/server"
-import { file, tree, type AppModule, type PageModule } from "./view"
+import { file, layoutFiles, tree, type AppModule, type LayoutModule, type PageModule } from "./view"
 
 // The Go program runs this file in its own JavaScript engine.
 
-const pages = import.meta.glob<PageModule>("/pages/**/*.tsx", { eager: true })
+const pages = import.meta.glob<PageModule>(["/pages/**/*.tsx", "!/pages/**/layout.tsx"], { eager: true })
+const layouts = import.meta.glob<LayoutModule>("/pages/**/layout.tsx", { eager: true })
 const app = import.meta.glob<AppModule>("/app.tsx", { eager: true })
 
 Object.assign(globalThis, {
@@ -13,6 +14,7 @@ Object.assign(globalThis, {
     const page = pages[file(component)]
     if (!page) throw new Error(`web/pages/${component}.tsx does not exist`)
     const view = { component, url, title: "", build: "", props: JSON.parse(props) as Record<string, unknown> }
-    return renderToString(tree(app, { view, Page: page.default, loading: false }))
+    const around = layoutFiles(component, layouts).map((name) => ({ file: name, Layout: layouts[name].default }))
+    return renderToString(tree(app, { view, Page: page.default, layouts: around, loading: false }))
   },
 })
