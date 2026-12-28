@@ -25,7 +25,7 @@ export default function solo() {
         appType: "custom",
         resolve: { dedupe: ["react", "react-dom"] },
         // This package must exist one time only, because the links and the router share state.
-        optimizeDeps: { entries: ["app.tsx", "pages/**/*.tsx"], include: ["react", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"], exclude: ["solo-react"] },
+        optimizeDeps: { entries: ["app.tsx", "pages/**/*.tsx"], include: ["react", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"], exclude: ["@mcnaveen/solo"] },
         server: { fs: { allow: [process.cwd(), here] } },
         ssr: { target: "webworker", noExternal: true, resolve: { conditions: ["worker", "browser", "module", "import", "production"] } },
         builder: {},

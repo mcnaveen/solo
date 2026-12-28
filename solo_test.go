@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -236,6 +237,18 @@ func TestFiles(t *testing.T) {
 	want(t, get(a, "/robots.txt", "If-None-Match", w.Header().Get("ETag")), 304)
 	for _, path := range []string{"/.vite/manifest.json", "/ssr/ssr.js", "/assets/", "/assets/no.js"} {
 		want(t, get(a, path), 404)
+	}
+}
+
+// "solo new" writes one version for both packages.
+func TestVersions(t *testing.T) {
+	data, err := os.ReadFile("react/package.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p struct{ Name, Version string }
+	if err := json.Unmarshal(data, &p); err != nil || p.Name != "@mcnaveen/solo" || p.Version != Version {
+		t.Errorf("react/package.json has %s %s, want version %s (%v)", p.Name, p.Version, Version, err)
 	}
 }
 

@@ -1,4 +1,4 @@
-import { Link } from "solo-react"
+import { Link } from "@mcnaveen/solo"
 
 export default function NotFound() {
   return (

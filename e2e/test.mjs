@@ -49,7 +49,7 @@ const edit = (file, from, to) => {
 function addLayouts() {
   const files = {
     "docs/layout.tsx": `import { useState, type ReactNode } from "react"
-import { Link } from "solo-react"
+import { Link } from "@mcnaveen/solo"
 import "./layout.css"
 export default function DocsLayout({ user, children }: { user: string; children: ReactNode }) {
   const [count, setCount] = useState(0)
@@ -272,7 +272,10 @@ async function development() {
 
 try {
   run(source, "go", "build", "-o", solo, "./cmd/solo")
-  run(source, solo, "new", dir)
+  run(source, solo, "new", "--framework", source, dir)
+  // Tests the package as npm gets it, and not the folder.
+  const packed = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", tmp], { cwd: path.join(source, "react"), encoding: "utf8" }))
+  edit("web/package.json", `file:${source}/react`, `file:${path.join(tmp, packed[0].filename)}`)
   run(dir, "go", "mod", "tidy")
   run(path.join(dir, "web"), "pnpm", "install", "--reporter=silent")
   addLayouts()

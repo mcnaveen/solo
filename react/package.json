@@ -1,9 +1,12 @@
 {
-  "name": "solo-react",
+  "name": "@mcnaveen/solo",
   "version": "0.1.0-beta.1",
-  "private": true,
   "description": "The React and Vite part of Solo",
   "license": "MIT",
+  "homepage": "https://github.com/mcnaveen/solo#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/mcnaveen/solo.git", "directory": "react" },
+  "publishConfig": { "access": "public", "tag": "beta" },
+  "files": ["*.ts", "*.js"],
   "type": "module",
   "exports": {
     ".": "./index.ts",

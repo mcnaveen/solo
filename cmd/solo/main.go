@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -61,28 +62,27 @@ func run(ctx context.Context, args []string) error {
 
 // --- new
 
-// frameworkFolder finds the source of Solo on this computer. The beta is not in a package
-// registry, so a new app points to this folder.
-func frameworkFolder() string {
-	_, file, _, _ := runtime.Caller(0)
-	return filepath.Dir(filepath.Dir(filepath.Dir(file)))
-}
-
 func create(args []string) error {
 	flags := flag.NewFlagSet("new", flag.ContinueOnError)
-	framework := flags.String("framework", frameworkFolder(), "folder with the source of Solo")
+	framework := flags.String("framework", "", "folder with the source of Solo, to work on Solo itself (default: the published version)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 1 {
 		return errors.New("give one folder name after the flags, for example: solo new my-app")
 	}
-	if _, err := os.Stat(filepath.Join(*framework, "react", "package.json")); err != nil {
-		return fmt.Errorf("%s is not the source of Solo, set it with --framework", *framework)
-	}
-	source, err := filepath.Abs(*framework)
-	if err != nil {
-		return err
+	replace, react := "", solo.Version
+	if *framework != "" {
+		source, err := filepath.Abs(*framework)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(filepath.Join(source, "react", "package.json")); err != nil {
+			return fmt.Errorf("%s is not the source of Solo", source)
+		}
+		source = filepath.ToSlash(source)
+		replace = fmt.Sprintf("\n// This uses the source of Solo on this computer.\nreplace github.com/mcnaveen/solo => %s\n", strconv.Quote(source))
+		react = "file:" + source + "/react"
 	}
 	dir, err := filepath.Abs(flags.Arg(0))
 	if err != nil {
@@ -95,7 +95,7 @@ func create(args []string) error {
 	if list, err := os.ReadDir(dir); err == nil && len(list) > 0 {
 		return fmt.Errorf("%s is not empty", dir)
 	}
-	fill := strings.NewReplacer("{{name}}", name, "{{framework}}", filepath.ToSlash(source))
+	fill := strings.NewReplacer("{{name}}", name, "{{version}}", solo.Version, "{{replace}}", replace, "{{react}}", react)
 	err = fs.WalkDir(template, "template", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

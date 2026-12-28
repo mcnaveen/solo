@@ -2,7 +2,5 @@ module {{name}}
 
 go 1.26.0
 
-require github.com/mcnaveen/solo v0.0.0
-
-// Solo is beta and not published. This uses the source on this computer.
-replace github.com/mcnaveen/solo => {{framework}}
+require github.com/mcnaveen/solo v{{version}}
+{{replace}}

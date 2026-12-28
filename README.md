@@ -25,10 +25,10 @@ export default function NotePage({ note }: { note: Note }) {
 
 ## Start
 
-You need Go 1.26, Node.js 22 and pnpm on the computer where you develop. Solo is not in a package registry yet, so a new app uses the source in this folder.
+You need Go 1.26, Node.js 22 and pnpm on the computer where you develop.
 
 ```sh
-go install ./cmd/solo      # in this folder
+go install github.com/mcnaveen/solo/cmd/solo@v0.1.0-beta.1
 
 solo new my-app
 cd my-app
@@ -40,7 +40,7 @@ solo build                 # makes bin/my-app
 
 If the shell does not find `solo`, add `$(go env GOPATH)/bin` to your `PATH`.
 
-After a change in the `react` folder of Solo, run `pnpm install --force` in `web` of your app.
+To work on Solo itself, run `go install ./cmd/solo` in this folder and make an app with `solo new --framework /path/to/solo my-app`. After a change in the `react` folder, run `pnpm install --force` in `web` of that app.
 
 ## Advantages
 
@@ -89,7 +89,7 @@ After a change in the `react` folder of Solo, run `pnpm install --force` in `web
 | React error text on the server | Has no names of your files, because the code is minified |
 | Compressed responses | Not included. Use a proxy such as Caddy |
 
-Next, in this order: TypeScript types from Go structs, compressed files, better error text, tests on Linux and Windows, a public package.
+Next, in this order: TypeScript types from Go structs, compressed files, better error text, and tests on Linux and Windows.
 
 ## Guide
 

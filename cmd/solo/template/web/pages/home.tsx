@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Link } from "solo-react"
+import { Link } from "@mcnaveen/solo"
 import type { Note } from "../types"
 
 export default function Home({ notes }: { notes: Note[] }) {

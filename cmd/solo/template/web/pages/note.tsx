@@ -1,4 +1,4 @@
-import { ClientOnly } from "solo-react"
+import { ClientOnly } from "@mcnaveen/solo"
 import type { Note } from "../types"
 
 export default function NotePage({ note }: { note: Note }) {
