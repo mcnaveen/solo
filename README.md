@@ -2,7 +2,7 @@
 
 ![Solo: Go and React, one program](.github/og.png)
 
-> **Beta (0.1.0-beta.1).** The API can change in every version. Use it for experiments and small projects, not for work that must not fail. "Solo" is a working name.
+> **Beta (0.1.0-beta.1).** The API can change in every version. Use it for experiments and small projects, not for work that must not fail.
 
 Solo makes web apps with **Go and React that ship as one program**. Go has the routes and the data. React draws the pages, first inside the Go program and then in the browser. The server needs no Node.js, no Bun and no CGO.
 

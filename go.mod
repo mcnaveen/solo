@@ -1,4 +1,4 @@
-module github.com/mcnaveen/go-framework
+module github.com/mcnaveen/solo
 
 go 1.26.0
 

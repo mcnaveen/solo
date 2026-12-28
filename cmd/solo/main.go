@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	solo "github.com/mcnaveen/go-framework"
+	"github.com/mcnaveen/solo"
 )
 
 //go:embed all:template
