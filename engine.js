@@ -13,19 +13,6 @@
   g.performance = { now: () => Date.now() }
   g.fetch = no("fetch", "Load the data in Go and give it as props.")
 
-  const format = "Format the value in Go, or put it in <ClientOnly>."
-  class Formatter {
-    constructor(locale, options) { this.options = options }
-  }
-  g.Intl = {}
-  for (const name of ["DateTimeFormat", "NumberFormat", "RelativeTimeFormat", "ListFormat", "PluralRules", "Collator"]) {
-    const Class = class extends Formatter {}
-    for (const method of ["format", "formatToParts", "resolvedOptions", "select", "compare"]) Class.prototype[method] = no("Intl." + name, format)
-    g.Intl[name] = Class
-  }
-  for (const method of ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"]) Date.prototype[method] = no("Date." + method, format)
-  Number.prototype.toLocaleString = no("Number.toLocaleString", format)
-
   const decode = (text) => {
     try { return decodeURIComponent(text.replace(/\+/g, " ")) } catch (e) { return text }
   }

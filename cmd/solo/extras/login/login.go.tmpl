@@ -1,0 +1,159 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"net/http"
+	"net/mail"
+	"strings"
+	"time"
+
+	"github.com/mcnaveen/solo"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	sessionCookie = "session"
+	sessionTime   = 30 * 24 * time.Hour
+)
+
+type User struct {
+	ID    int    `json:"id"`
+	Email string `json:"email"`
+}
+
+type NoProps struct{}
+
+// addLogin adds the pages and forms for accounts. Before you open the app to the public, add a
+// limit for wrong passwords and a way to confirm the email address.
+func addLogin(app *solo.App, s *store) {
+	page := func(title string) func(r *http.Request) (NoProps, solo.Page, error) {
+		return func(r *http.Request) (NoProps, solo.Page, error) {
+			user, err := s.user(r)
+			if err == nil && user != nil {
+				err = solo.Redirect("/")
+			}
+			return NoProps{}, solo.Page{Title: title}, err
+		}
+	}
+	solo.Route(app, "/login", "login", page("Log in"))
+	solo.Route(app, "/signup", "signup", page("Make an account"))
+
+	app.Action("/login", func(w http.ResponseWriter, r *http.Request) (string, error) {
+		email, password := readLogin(w, r)
+		id, err := s.check(email, password)
+		if err != nil {
+			return "", err
+		}
+		return "/", s.start(w, r, id)
+	})
+	app.Action("/signup", func(w http.ResponseWriter, r *http.Request) (string, error) {
+		email, password := readLogin(w, r)
+		wrong := solo.FormErrors{}
+		if address, err := mail.ParseAddress(email); err != nil || address.Address != email {
+			wrong["email"] = "Write a correct email address."
+		}
+		if len(password) < 10 || len(password) > 72 { // bcrypt reads 72 bytes at most
+			wrong["password"] = "Use 10 to 72 characters."
+		}
+		if len(wrong) > 0 {
+			return "", wrong
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		if err != nil {
+			return "", err
+		}
+		var id int
+		err = s.db.QueryRow("INSERT INTO users (email, password) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING id", email, hash).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", solo.FormErrors{"email": "This address has an account already."}
+		}
+		if err != nil {
+			return "", err
+		}
+		return "/", s.start(w, r, id)
+	})
+	app.Action("/logout", func(w http.ResponseWriter, r *http.Request) (string, error) {
+		if c, err := r.Cookie(sessionCookie); err == nil {
+			if _, err := s.db.Exec("DELETE FROM sessions WHERE token = ?", hashToken(c.Value)); err != nil {
+				return "", err
+			}
+		}
+		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+		return "/login", nil
+	})
+}
+
+func readLogin(w http.ResponseWriter, r *http.Request) (email, password string) {
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	return strings.ToLower(strings.TrimSpace(r.FormValue("email"))), r.FormValue("password")
+}
+
+// noHash makes the check of an unknown address as slow as the check of a known one.
+var noHash, _ = bcrypt.GenerateFromPassword([]byte("no account"), bcrypt.DefaultCost)
+
+func (s *store) check(email, password string) (int, error) {
+	var id int
+	var hash []byte
+	err := s.db.QueryRow("SELECT id, password FROM users WHERE email = ?", email).Scan(&id, &hash)
+	unknown := errors.Is(err, sql.ErrNoRows)
+	if unknown {
+		hash = noHash
+	} else if err != nil {
+		return 0, err
+	}
+	if bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil || unknown {
+		return 0, solo.FormErrors{"": "The email address or the password is wrong."}
+	}
+	return id, nil
+}
+
+// The database has only the hash of a token, so a copy of it does not open a session.
+func hashToken(token string) []byte {
+	sum := sha256.Sum256([]byte(token))
+	return sum[:]
+}
+
+func (s *store) start(w http.ResponseWriter, r *http.Request, user int) error {
+	now := time.Now()
+	if _, err := s.db.Exec("DELETE FROM sessions WHERE until < ?", now.Unix()); err != nil {
+		return err
+	}
+	token := rand.Text()
+	if _, err := s.db.Exec("INSERT INTO sessions (token, user_id, until) VALUES (?, ?, ?)", hashToken(token), user, now.Add(sessionTime).Unix()); err != nil {
+		return err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: token, Path: "/", MaxAge: int(sessionTime.Seconds()), HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+	})
+	return nil
+}
+
+// user returns nil when the visitor has no session.
+func (s *store) user(r *http.Request) (*User, error) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil {
+		return nil, nil
+	}
+	var u User
+	err = s.db.QueryRow("SELECT users.id, email FROM sessions JOIN users ON users.id = user_id WHERE token = ? AND until > ?", hashToken(c.Value), time.Now().Unix()).Scan(&u.ID, &u.Email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// mustUser sends a visitor without a session to the login.
+func (s *store) mustUser(r *http.Request) (*User, error) {
+	u, err := s.user(r)
+	if err == nil && u == nil {
+		err = solo.Redirect("/login")
+	}
+	return u, err
+}

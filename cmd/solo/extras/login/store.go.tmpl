@@ -1,0 +1,99 @@
+package main
+
+import (
+	"database/sql"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/mcnaveen/solo"
+	_ "modernc.org/sqlite"
+)
+
+type Note struct {
+	ID    int       `json:"id"`
+	Title string    `json:"title"`
+	Body  string    `json:"body"`
+	At    time.Time `json:"at"`
+}
+
+type store struct{ db *sql.DB }
+
+const schema = `
+CREATE TABLE IF NOT EXISTS users (
+	id INTEGER PRIMARY KEY,
+	email TEXT NOT NULL UNIQUE,
+	password BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+	token BLOB PRIMARY KEY,
+	user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+	until INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notes (
+	id INTEGER PRIMARY KEY,
+	user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+	title TEXT NOT NULL,
+	body TEXT NOT NULL,
+	at INTEGER NOT NULL
+);`
+
+// All functions for notes want the user, so nobody can read the notes of another user.
+
+// openStore opens the file in the variable DB. The default is data.db in this folder.
+func openStore() (*store, error) {
+	file := os.Getenv("DB")
+	if file == "" {
+		file = "data.db"
+	}
+	db, err := sql.Open("sqlite", "file:"+file+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.Exec(schema); err != nil {
+		return nil, err
+	}
+	return &store{db}, nil
+}
+
+func (s *store) all(user int) ([]Note, error) {
+	rows, err := s.db.Query("SELECT id, title, body, at FROM notes WHERE user_id = ? ORDER BY id DESC LIMIT 200", user)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []Note
+	for rows.Next() {
+		n, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, n)
+	}
+	return list, rows.Err()
+}
+
+func (s *store) find(user int, id string) (Note, error) {
+	n, err := scan(s.db.QueryRow("SELECT id, title, body, at FROM notes WHERE id = ? AND user_id = ?", id, user))
+	if errors.Is(err, sql.ErrNoRows) {
+		return n, solo.ErrNotFound
+	}
+	return n, err
+}
+
+func (s *store) add(user int, title, body string) (int, error) {
+	res, err := s.db.Exec("INSERT INTO notes (user_id, title, body, at) VALUES (?, ?, ?, ?)", user, title, body, time.Now().Unix())
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	return int(id), err
+}
+
+func scan(row interface{ Scan(...any) error }) (Note, error) {
+	var n Note
+	var at int64
+	err := row.Scan(&n.ID, &n.Title, &n.Body, &at)
+	n.At = time.Unix(at, 0).UTC()
+	return n, err
+}

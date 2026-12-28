@@ -1,5 +1,5 @@
 import react from "@vitejs/plugin-react"
 import solo from "@mcnaveen/solo/vite"
-import { defineConfig } from "vite"
+{{viteImport}}import { defineConfig } from "vite"
 
-export default defineConfig({ plugins: [solo(), react()] })
+export default defineConfig({ plugins: [solo(), react(){{vitePlugin}}] })

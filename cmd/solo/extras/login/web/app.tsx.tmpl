@@ -1,0 +1,20 @@
+import type { ReactNode } from "react"
+import { Link, useForm, usePage, useShared } from "@mcnaveen/solo"
+import "./app.css"
+
+/** Goes around every page. It stays when the visitor opens another page. */
+export default function App({ children }: { children: ReactNode }) {
+  const { loading, flash } = usePage()
+  const { user } = useShared()
+  const logout = useForm("/logout")
+  return (
+    <div className="app" aria-busy={loading}>
+      <header>
+        <Link href="/">{{name}}</Link>
+        {user && <form {...logout.props}><button title={user.email} disabled={logout.pending}>Log out</button></form>}
+      </header>
+      {flash && <p className="flash" role="status">{flash}</p>}
+      <main>{children}</main>
+    </div>
+  )
+}

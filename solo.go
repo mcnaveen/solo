@@ -5,7 +5,6 @@
 package solo
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,13 +15,13 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path"
+	"reflect"
 	"strings"
 	"time"
 )
 
 // Version of the framework.
-const Version = "0.1.0-beta.1"
+const Version = "0.1.0-beta.2"
 
 // Options changes how an App works. The zero value is good for most apps.
 type Options struct {
@@ -91,6 +90,17 @@ type App struct {
 	build  string
 	draw   *renderer
 	dev    *devServer
+	hub    *hub
+
+	routes     []route
+	layouts    map[string]anyLoader // the key is the folder
+	shared     anyLoader
+	sharedType reflect.Type
+
+	statics    []string              // what "solo build" draws
+	ready      map[string]staticPage // what it drew
+	readyFiles fs.FS
+	task       string
 }
 
 // New makes an App from the folder that "vite build" wrote. It has the folders client and ssr.
@@ -107,11 +117,18 @@ func New(dist fs.FS, opts Options) (*App, error) {
 	if opts.Dev == "" {
 		opts.Dev = os.Getenv("SOLO_DEV")
 	}
-	a := &App{opts: opts, mux: http.NewServeMux(), cross: http.NewCrossOriginProtection(), files: map[string]bool{}}
+	a := &App{opts: opts, mux: http.NewServeMux(), cross: http.NewCrossOriginProtection(), files: map[string]bool{},
+		hub: newHub(), layouts: map[string]anyLoader{}, task: os.Getenv(taskVariable)}
 	for _, origin := range opts.TrustedOrigins {
 		if err := a.cross.AddTrustedOrigin(origin); err != nil {
 			return nil, err
 		}
+	}
+	switch a.task {
+	case "routes":
+		return a, nil // it needs no web build
+	case "build":
+		return a, a.load(os.DirFS(os.Getenv(distVariable)))
 	}
 	if opts.Dev != "" {
 		var err error
@@ -149,47 +166,46 @@ func (a *App) load(dist fs.FS) error {
 	}
 	sum := sha256.Sum256(append(list, script...))
 	a.build = hex.EncodeToString(sum[:8])
-	a.draw, err = newRenderer(script, a.opts)
-	return err
+	readMap := func() []byte { // it is not there when the app has an older web package
+		data, _ := fs.ReadFile(dist, "ssr/ssr.js.map")
+		return data
+	}
+	if a.draw, err = newRenderer(script, readMap, a.opts); err != nil || a.task != "" {
+		return err
+	}
+	return a.loadStatic(dist)
 }
 
 // Page adds a route. The pattern is the same as for http.ServeMux, for example "/posts/{id}".
 // Only GET and HEAD requests come here. The component is a file name in web/pages without
 // ".tsx". Each layout.tsx in the folders of the component goes around it and gets the same
 // props. Like ServeMux, Page panics on a mistake, here also when the file does not exist.
-func (a *App) Page(pattern, component string, load Loader) {
-	if strings.Contains(pattern, " ") {
-		panic("solo: a page pattern has no method: " + pattern)
-	}
-	if path.Base(component) == "layout" {
-		panic("solo: " + component + ".tsx is a layout, so it cannot be a page")
-	}
-	if a.draw != nil && !a.draw.pages[component] {
-		panic(fmt.Sprintf("solo: web/pages/%s.tsx does not exist in the web build", component))
-	}
-	if strings.HasSuffix(pattern, "/") {
-		pattern += "{$}" // "/" is only the home page, not every address
-	}
-	a.mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
-		p, err := load(r)
-		if err != nil {
-			a.fail(w, r, err)
+func (a *App) Page(pattern, component string, load Loader) { a.page(pattern, component, nil, load) }
+
+// Handle adds a normal Go handler, for example for an API. The pattern is the same as for
+// http.ServeMux, for example "POST /posts".
+func (a *App) Handle(pattern string, h http.Handler) {
+	a.routes = append(a.routes, route{Kind: "handler", Pattern: pattern})
+	a.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		// A <Link> gets its page early. A handler can do work or change data, so it does not run then.
+		if r.Header.Get(prefetchHeader) != "" {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		a.write(w, r, component, p)
+		h.ServeHTTP(w, r)
 	})
 }
 
-// Handle adds a normal Go handler, for example for an API or a form. The pattern is the
-// same as for http.ServeMux, for example "POST /posts".
-func (a *App) Handle(pattern string, h http.Handler) { a.mux.Handle(pattern, h) }
-
 // HandleFunc is the same as Handle, for a function.
-func (a *App) HandleFunc(pattern string, h http.HandlerFunc) { a.mux.Handle(pattern, h) }
+func (a *App) HandleFunc(pattern string, h http.HandlerFunc) { a.Handle(pattern, h) }
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := a.cross.Check(r); err != nil {
 		http.Error(w, "This request came from another site.", http.StatusForbidden)
+		return
+	}
+	if r.URL.Path == livePath && r.Method == http.MethodGet {
+		a.hub.ServeHTTP(w, r)
 		return
 	}
 	if a.dev != nil && a.dev.wants(r) {
@@ -198,6 +214,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && a.files[r.URL.Path] {
 		a.file(w, r)
+		return
+	}
+	if a.sendStatic(w, r) {
 		return
 	}
 	a.route(w, r)
@@ -210,22 +229,6 @@ func (a *App) route(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mux.ServeHTTP(w, r)
-}
-
-func (a *App) file(w http.ResponseWriter, r *http.Request) {
-	if strings.HasPrefix(r.URL.Path, "/assets/") { // the name has a hash of the content
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	} else {
-		w.Header().Set("Cache-Control", "no-cache")
-	}
-	w.Header().Set("ETag", `"`+a.build+`"`)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	data, err := fs.ReadFile(a.static, strings.TrimPrefix(r.URL.Path, "/"))
-	if err != nil {
-		http.Error(w, "Not found", http.StatusNotFound)
-		return
-	}
-	http.ServeContent(w, r, path.Base(r.URL.Path), time.Time{}, bytes.NewReader(data))
 }
 
 // fail shows the page "404" or "500". The visitor never sees the text of the error.
@@ -241,18 +244,29 @@ func (a *App) fail(w http.ResponseWriter, r *http.Request, err error) {
 	} else {
 		a.opts.Log("solo: %s %s: %v", r.Method, r.URL.Path, err)
 	}
-	draw := a.renderer()
+	draw, _ := a.renderer()
 	if draw == nil || !draw.pages[component] {
 		http.Error(w, p.Title, p.Status)
 		return
 	}
-	a.write(w, r, component, p)
+	x, broken := a.around(r, component)
+	if broken != nil { // the page needs this data, so it cannot show
+		if !errors.As(broken, &redirect{}) && !errors.Is(broken, ErrNotFound) && broken.Error() != err.Error() {
+			a.opts.Log("solo: %s %s: %v", r.Method, r.URL.Path, broken)
+		}
+		http.Error(w, p.Title, p.Status)
+		return
+	}
+	if p.Status != 500 {
+		err = nil
+	}
+	a.write(w, r, component, p, x, err)
 }
 
-// renderer returns nil when the page code is broken, which can only happen in development.
-func (a *App) renderer() *renderer {
+// renderer returns an error when the page code is broken, which can only happen in development.
+func (a *App) renderer() (*renderer, error) {
 	if a.dev != nil {
 		return a.dev.renderer()
 	}
-	return a.draw
+	return a.draw, nil
 }

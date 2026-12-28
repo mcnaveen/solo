@@ -256,7 +256,7 @@ func TestMistakesAtStart(t *testing.T) {
 	if _, err := New(fstest.MapFS{}, Options{}); err == nil || !strings.Contains(err.Error(), "web build") {
 		t.Errorf("no build: %v", err)
 	}
-	if _, err := newRenderer([]byte("throw new Error('no start')"), Options{Timeout: time.Second}); err == nil {
+	if _, err := newRenderer([]byte("throw new Error('no start')"), nil, Options{Timeout: time.Second}); err == nil {
 		t.Error("a broken build must stop the start")
 	}
 	a, _ := newTest(t, fakeBuild)
@@ -290,7 +290,7 @@ func TestManyVisitors(t *testing.T) {
 
 // The engine must give the same results as a browser, or an error.
 func TestEngine(t *testing.T) {
-	d, err := newRenderer([]byte(`soloPages = []; soloRender = (code) => String((0, eval)(code))`), Options{Timeout: time.Second})
+	d, err := newRenderer([]byte(`soloPages = []; soloRender = (code) => String((0, eval)(code))`), nil, Options{Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestEngine(t *testing.T) {
 			t.Errorf("%s = %q, %v, want %q", code, got, err, want)
 		}
 	}
-	for _, code := range []string{`new Date().toLocaleString()`, `(5).toLocaleString()`, `new Intl.NumberFormat("en").format(1)`, `fetch("/")`, `new URL("/x")`, `window.x`} {
+	for _, code := range []string{`fetch("/")`, `new URL("/x")`, `window.x`} {
 		if got, err := d.render(view{Component: code}, 0); err == nil {
 			t.Errorf("%s gave %q, want an error", code, got)
 		}

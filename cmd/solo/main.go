@@ -27,11 +27,16 @@ import (
 //go:embed all:template
 var template embed.FS
 
+//go:embed all:extras
+var extraFiles embed.FS
+
 const usage = `Solo %s (beta)
 
-  solo new <folder>   Make a new app
+  solo new <folder>   Make a new app. Add parts with --with tailwind,sqlite,login
   solo dev            Run the app of this folder, with hot reload
   solo build          Build the app of this folder as one program in bin
+  solo routes         List the routes of the app of this folder
+  solo doctor         Check the app of this folder and the tools on this computer
 `
 
 func main() {
@@ -55,6 +60,10 @@ func run(ctx context.Context, args []string) error {
 		return dev(ctx)
 	case "build":
 		return build(ctx)
+	case "routes":
+		return routes(ctx)
+	case "doctor":
+		return doctor(ctx)
 	}
 	fmt.Printf(usage, solo.Version)
 	return fmt.Errorf("unknown command %q", args[0])
@@ -65,11 +74,25 @@ func run(ctx context.Context, args []string) error {
 func create(args []string) error {
 	flags := flag.NewFlagSet("new", flag.ContinueOnError)
 	framework := flags.String("framework", "", "folder with the source of Solo, to work on Solo itself (default: the published version)")
+	with := flags.String("with", "", "parts to add, with a comma between them: tailwind, sqlite, login")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 1 {
-		return errors.New("give one folder name after the flags, for example: solo new my-app")
+	folder := flags.Arg(0)
+	if flags.NArg() > 1 { // flags after the folder
+		if err := flags.Parse(flags.Args()[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() > 0 {
+			return errors.New("give one folder name only, for example: solo new my-app")
+		}
+	}
+	if folder == "" {
+		return errors.New("give a folder name, for example: solo new my-app")
+	}
+	parts, err := readParts(*with)
+	if err != nil {
+		return err
 	}
 	replace, react := "", solo.Version
 	if *framework != "" {
@@ -84,7 +107,7 @@ func create(args []string) error {
 		replace = fmt.Sprintf("\n// This uses the source of Solo on this computer.\nreplace github.com/mcnaveen/solo => %s\n", strconv.Quote(source))
 		react = "file:" + source + "/react"
 	}
-	dir, err := filepath.Abs(flags.Arg(0))
+	dir, err := filepath.Abs(folder)
 	if err != nil {
 		return err
 	}
@@ -95,25 +118,11 @@ func create(args []string) error {
 	if list, err := os.ReadDir(dir); err == nil && len(list) > 0 {
 		return fmt.Errorf("%s is not empty", dir)
 	}
-	fill := strings.NewReplacer("{{name}}", name, "{{version}}", solo.Version, "{{replace}}", replace, "{{react}}", react)
-	err = fs.WalkDir(template, "template", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		to := filepath.Join(dir, filepath.FromSlash(strings.TrimSuffix(strings.TrimPrefix(path, "template"), ".tmpl")))
-		if d.IsDir() {
-			return os.MkdirAll(to, 0o755)
-		}
-		data, err := template.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(to, []byte(fill.Replace(string(data))), 0o644)
-	})
-	if err != nil {
+	fill := append([]string{"{{name}}", name, "{{version}}", solo.Version, "{{replace}}", replace, "{{react}}", react}, parts.fill()...)
+	if err := writeApp(dir, parts, strings.NewReplacer(fill...)); err != nil {
 		return err
 	}
-	fmt.Printf("Made %s. Next:\n\n  cd %s\n  go mod tidy\n  (cd web && pnpm install)\n  solo dev\n", name, flags.Arg(0))
+	fmt.Printf("Made %s. Next:\n\n  cd %s\n  go mod tidy\n  (cd web && pnpm install)\n  solo dev\n", name, folder)
 	return nil
 }
 
@@ -154,6 +163,43 @@ func build(ctx context.Context) error {
 	if err := web.Run(); err != nil {
 		return err
 	}
+	// The program itself knows its routes. So it runs one time here, writes the types and
+	// draws the static pages. These files are then in the final program.
+	dist, err := filepath.Abs(filepath.Join("web", "dist"))
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(filepath.Join(dist, "static")); err != nil {
+		return err
+	}
+	bin, clean, err := buildHere(ctx)
+	if err != nil {
+		return err
+	}
+	defer clean()
+	client := make(chan error, 1)
+	go func() { client <- compress(ctx, filepath.Join(dist, "client")) }()
+	result, err := ask(ctx, bin, "build", dist)
+	if failed := <-client; failed != nil {
+		return failed
+	}
+	switch {
+	case errors.Is(err, errNoRun):
+		fmt.Fprintf(os.Stderr, "warning: %v\nThe build has no new types and no static pages.\n", err)
+	case err != nil:
+		return err
+	default:
+		if err := writeIfNew(typesFile, result.Types); err != nil {
+			return err
+		}
+		if result.Drawn > 0 {
+			if err := compress(ctx, filepath.Join(dist, "static")); err != nil {
+				return err
+			}
+			fmt.Printf("Drew %d static pages\n", result.Drawn)
+		}
+	}
+
 	dir, err := os.Getwd()
 	if err != nil {
 		return err
@@ -216,6 +262,10 @@ func dev(ctx context.Context) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	types, err := filepath.Abs(typesFile)
+	if err != nil {
+		return err
+	}
 	stopApp := func() {}
 	defer func() { stopApp() }()
 	last := ""
@@ -232,7 +282,7 @@ func dev(ctx context.Context) error {
 				stopApp()
 				appCtx, cancel := context.WithCancel(ctx)
 				app := command(appCtx, bin)
-				app.Env = append(os.Environ(), "SOLO_DEV=http://"+address)
+				app.Env = append(os.Environ(), "SOLO_DEV=http://"+address, "SOLO_TYPES="+types)
 				if err := app.Start(); err != nil {
 					cancel()
 					return err

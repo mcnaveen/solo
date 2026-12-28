@@ -80,23 +80,23 @@ window.__vite_plugin_react_preamble_installed__ = true
 }
 
 // renderer gets the newest server build from the Vite plugin.
-func (d *devServer) renderer() *renderer {
+func (d *devServer) renderer() (*renderer, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	client := http.Client{Timeout: 60 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, d.vite+"/@solo/ssr.js", nil)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	req.Header.Set("If-None-Match", d.version)
 	res, err := client.Do(req)
 	if err != nil {
 		d.app.opts.Log("solo: the Vite dev server does not answer: %v", err)
-		return nil
+		return nil, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotModified {
-		return d.current
+		return d.current, nil
 	}
 	body, err := io.ReadAll(res.Body)
 	if err == nil && res.StatusCode != http.StatusOK {
@@ -104,12 +104,13 @@ func (d *devServer) renderer() *renderer {
 	}
 	var next *renderer
 	if err == nil {
-		next, err = newRenderer(body, d.app.opts)
+		script, readMap := splitMap(body)
+		next, err = newRenderer(script, readMap, d.app.opts)
 	}
 	if err != nil {
 		d.app.opts.Log("solo: the server build failed, so the browser draws the pages: %v", err)
-		return nil
+		return nil, err
 	}
 	d.version, d.current = res.Header.Get("ETag"), next
-	return next
+	return next, nil
 }
