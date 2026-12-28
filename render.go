@@ -3,6 +3,7 @@ package solo
 import (
 	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -12,15 +13,20 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
+	"github.com/dop251/goja/parser"
 )
 
 const (
-	maxDrawings = 500  // in the cache
+	maxDrawings = 500 // in the cache
+	scriptName  = "ssr.js"
 	maxUses     = 2000 // then an engine is replaced, so a leak in page code cannot grow forever
 )
 
 //go:embed engine.js
 var engineBase string // the parts of a browser that the engine does not have
+
+//go:embed intl.js
+var engineIntl string // numbers and dates in English
 
 type drawing struct {
 	html  []byte
@@ -30,10 +36,12 @@ type drawing struct {
 // renderer runs the server build of the pages. goja is not safe for more than one
 // goroutine, so there is a pool of engines.
 type renderer struct {
-	pages     map[string]bool
-	timeout   time.Duration
-	base, app *goja.Program
-	slots     chan struct{}
+	pages    map[string]bool
+	layouts  map[string]bool // the folders with a layout.tsx, nil when the build does not say it
+	timeout  time.Duration
+	programs []*goja.Program
+	sources  *sources
+	slots    chan struct{}
 
 	mu    sync.Mutex
 	idle  []*engine
@@ -46,12 +54,21 @@ type engine struct {
 	uses int
 }
 
-func newRenderer(script []byte, opts Options) (*renderer, error) {
+func newRenderer(script []byte, readMap func() []byte, opts Options) (*renderer, error) {
 	base, err := goja.Compile("solo/engine.js", engineBase, true)
 	if err != nil {
 		return nil, err
 	}
-	app, err := goja.Compile("ssr.js", string(script), false)
+	intl, err := goja.Compile("solo/intl.js", engineIntl, true)
+	if err != nil {
+		return nil, err
+	}
+	src := &sources{script: string(script), read: readMap}
+	parsed, err := goja.Parse(scriptName, src.script, parser.WithDisableSourceMaps)
+	if err != nil {
+		return nil, fmt.Errorf("solo: the engine cannot read the web build: %w", err)
+	}
+	app, err := goja.CompileAST(parsed, false)
 	if err != nil {
 		return nil, fmt.Errorf("solo: the engine cannot read the web build: %w", err)
 	}
@@ -59,11 +76,11 @@ func newRenderer(script []byte, opts Options) (*renderer, error) {
 	if n <= 0 {
 		n = min(max(runtime.NumCPU()/2, 1), 4)
 	}
-	d := &renderer{base: base, app: app, timeout: opts.Timeout, slots: make(chan struct{}, n), pages: map[string]bool{}, cache: map[[32]byte]drawing{}}
+	d := &renderer{programs: []*goja.Program{base, intl, app}, sources: src, timeout: opts.Timeout, slots: make(chan struct{}, n), pages: map[string]bool{}, cache: map[[32]byte]drawing{}}
 	// Start one engine now, so a broken build stops the program and not the first visitor.
 	e, err := d.newEngine()
 	if err != nil {
-		return nil, fmt.Errorf("solo: the web build does not start on the server: %w", err)
+		return nil, fmt.Errorf("solo: the web build does not start on the server: %w", src.explain(err))
 	}
 	var names []string
 	if err := e.vm.ExportTo(e.vm.Get("soloPages"), &names); err != nil {
@@ -71,6 +88,16 @@ func newRenderer(script []byte, opts Options) (*renderer, error) {
 	}
 	for _, name := range names {
 		d.pages[name] = true
+	}
+	if list := e.vm.Get("soloLayouts"); list != nil {
+		var folders []string
+		if err := e.vm.ExportTo(list, &folders); err != nil {
+			return nil, err
+		}
+		d.layouts = map[string]bool{}
+		for _, folder := range folders {
+			d.layouts[folder] = true
+		}
 	}
 	d.idle = []*engine{e}
 	return d, nil
@@ -108,7 +135,7 @@ func (d *renderer) newEngine() (*engine, error) {
 		}
 		return []string{u.Scheme + ":", strings.ToLower(u.Hostname()), u.Port(), path, u.RawQuery, u.EscapedFragment(), user, password}, nil
 	})
-	for _, p := range []*goja.Program{d.base, d.app} {
+	for _, p := range d.programs {
 		timer := time.AfterFunc(10*time.Second, func() { vm.Interrupt("too slow") })
 		_, err := vm.RunProgram(p)
 		timer.Stop()
@@ -125,9 +152,13 @@ func (d *renderer) newEngine() (*engine, error) {
 }
 
 func (d *renderer) render(v view, keep time.Duration) ([]byte, error) {
+	around, err := json.Marshal(v.extra)
+	if err != nil {
+		return nil, err
+	}
 	var key [32]byte
 	if keep > 0 {
-		key = sha256.Sum256([]byte(v.Component + "\x00" + v.URL + "\x00" + string(v.Props)))
+		key = sha256.Sum256([]byte(v.Component + "\x00" + v.URL + "\x00" + string(v.Props) + "\x00" + string(around)))
 		if html := d.cached(key); html != nil {
 			return html, nil
 		}
@@ -145,7 +176,7 @@ func (d *renderer) render(v view, keep time.Duration) ([]byte, error) {
 			return html, nil
 		}
 	}
-	html, err := d.run(v)
+	html, err := d.run(v, string(around))
 	if err != nil || keep <= 0 {
 		return html, err
 	}
@@ -174,7 +205,7 @@ func (d *renderer) cached(key [32]byte) []byte {
 	return nil
 }
 
-func (d *renderer) run(v view) (html []byte, err error) {
+func (d *renderer) run(v view, around string) (html []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("the engine stopped: %v", r)
@@ -192,10 +223,10 @@ func (d *renderer) run(v view) (html []byte, err error) {
 		}
 	}
 	timer := time.AfterFunc(d.timeout, func() { e.vm.Interrupt("the page took too long") })
-	result, err := e.draw(goja.Undefined(), e.vm.ToValue(v.Component), e.vm.ToValue(v.URL), e.vm.ToValue(string(v.Props)))
+	result, err := e.draw(goja.Undefined(), e.vm.ToValue(v.Component), e.vm.ToValue(v.URL), e.vm.ToValue(string(v.Props)), e.vm.ToValue(around))
 	inTime := timer.Stop()
 	if err != nil {
-		return nil, err // the state of this engine is not known, so it is not used again
+		return nil, d.sources.explain(err) // the state of this engine is not known, so it is not used again
 	}
 	html = []byte(result.String())
 	if e.uses++; inTime && e.uses < maxUses {

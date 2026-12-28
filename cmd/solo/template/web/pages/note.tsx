@@ -1,7 +1,7 @@
 import { ClientOnly } from "@mcnaveen/solo"
-import type { Note } from "../types"
+import type { Props } from "../solo.gen"
 
-export default function NotePage({ note }: { note: Note }) {
+export default function NotePage({ note }: Props<"note">) {
   return (
     <article>
       <h1>{note.title}</h1>

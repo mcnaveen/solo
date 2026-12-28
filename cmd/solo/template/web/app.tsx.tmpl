@@ -4,10 +4,11 @@ import "./app.css"
 
 /** Goes around every page. It stays when the visitor opens another page. */
 export default function App({ children }: { children: ReactNode }) {
-  const { loading } = usePage()
+  const { loading, flash } = usePage()
   return (
     <div className="app" aria-busy={loading}>
       <header><Link href="/">{{name}}</Link></header>
+      {flash && <p className="flash" role="status">{flash}</p>}
       <main>{children}</main>
     </div>
   )

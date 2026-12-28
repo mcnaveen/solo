@@ -1,0 +1,53 @@
+package main
+
+import (
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/mcnaveen/solo"
+)
+
+type Note struct {
+	ID    int       `json:"id"`
+	Title string    `json:"title"`
+	Body  string    `json:"body"`
+	At    time.Time `json:"at"`
+}
+
+// store is in memory, so it is empty again after a restart. Use a database in a real app.
+type store struct {
+	mu    sync.Mutex
+	notes []Note
+}
+
+func openStore() (*store, error) {
+	s := &store{}
+	s.add("Go has the data", "Each route is a Go function. It returns the props of a React page.")
+	s.add("React draws the page", "First inside the Go program, then in the browser. There is no Node.js on the server.")
+	return s, nil
+}
+
+func (s *store) all() ([]Note, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Note{}, s.notes...), nil
+}
+
+func (s *store) find(id string) (Note, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, err := strconv.Atoi(id)
+	if err != nil || n < 1 || n > len(s.notes) {
+		return Note{}, solo.ErrNotFound
+	}
+	return s.notes[n-1], nil
+}
+
+func (s *store) add(title, body string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := len(s.notes) + 1
+	s.notes = append(s.notes, Note{id, title, body, time.Now()})
+	return id, nil
+}

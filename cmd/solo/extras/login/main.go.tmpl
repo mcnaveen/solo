@@ -1,0 +1,94 @@
+package main
+
+import (
+	"embed"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/mcnaveen/solo"
+)
+
+//go:embed all:web/dist
+var files embed.FS
+
+// Solo writes these types in TypeScript to web/solo.gen.ts.
+type HomeProps struct {
+	Notes []Note `json:"notes"`
+}
+
+type NoteProps struct {
+	Note Note `json:"note"`
+}
+
+// SharedProps goes to all pages. Its User is nil before the login.
+type SharedProps struct {
+	User *User `json:"user"`
+}
+
+func main() {
+	dist, err := fs.Sub(files, "web/dist")
+	if err != nil {
+		log.Fatal(err)
+	}
+	app, err := solo.New(dist, solo.Options{Head: `<link rel="icon" href="/favicon.svg">`})
+	if err != nil {
+		log.Fatal(err)
+	}
+	store, err := openStore()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	solo.Shared(app, func(r *http.Request) (SharedProps, error) {
+		user, err := store.user(r)
+		return SharedProps{user}, err
+	})
+	addLogin(app, store)
+
+	solo.Route(app, "/", "home", func(r *http.Request) (HomeProps, solo.Page, error) {
+		user, err := store.mustUser(r)
+		if err != nil {
+			return HomeProps{}, solo.Page{}, err
+		}
+		notes, err := store.all(user.ID)
+		return HomeProps{notes}, solo.Page{Title: "{{name}}", Description: "A small app with Go and React."}, err
+	})
+	solo.Route(app, "/notes/{id}", "note", func(r *http.Request) (NoteProps, solo.Page, error) {
+		user, err := store.mustUser(r)
+		if err != nil {
+			return NoteProps{}, solo.Page{}, err
+		}
+		note, err := store.find(user.ID, r.PathValue("id"))
+		return NoteProps{note}, solo.Page{Title: note.Title}, err
+	})
+	// The form works with and without JavaScript. Solo refuses it when it comes from another site.
+	app.Action("/notes", func(w http.ResponseWriter, r *http.Request) (string, error) {
+		user, err := store.mustUser(r)
+		if err != nil {
+			return "", err
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		title := strings.TrimSpace(r.FormValue("title"))
+		if title == "" {
+			return "", solo.FormErrors{"title": "Write a title."}
+		}
+		id, err := store.add(user.ID, title, strings.TrimSpace(r.FormValue("body")))
+		if err != nil {
+			return "", err
+		}
+		solo.Flash(w, "The note is saved.")
+		return "/notes/" + strconv.Itoa(id), nil
+	})
+
+	addr := os.Getenv("ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:3000"
+	}
+	if err := app.Run(addr); err != nil {
+		log.Fatal(err)
+	}
+}

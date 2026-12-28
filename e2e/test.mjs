@@ -76,18 +76,115 @@ export default function Step({ step }: { step: string }) {
   return <><h1>Guide {step}</h1><button onClick={() => setOpen(true)}>{open ? "Opened" : "Closed"}</button></>
 }`,
   }
-  mkdirSync(path.join(dir, "web/pages/docs/guide"), { recursive: true })
-  for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, "web/pages", name), text)
-  edit("main.go", "\t// A normal HTML form.", `	app.Page("/docs", "docs/index", func(r *http.Request) (solo.Page, error) {
+  addPages(files)
+  edit("main.go", "\t// The form works", `	app.Page("/docs", "docs/index", func(r *http.Request) (solo.Page, error) {
 		return solo.Page{Title: "Docs", Props: map[string]any{"user": "Ann"}}, nil
 	})
 	app.Page("/docs/guide/{step}", "docs/guide/step", func(r *http.Request) (solo.Page, error) {
 		return solo.Page{Title: "Guide", Props: map[string]any{"user": "Ann", "step": r.PathValue("step")}}, nil
 	})
-	// A normal HTML form.`)
+	// The form works`)
 }
 
-const browser = await chromium.launch({ channel: "chrome" })
+function addPages(files) {
+  for (const [name, text] of Object.entries(files)) {
+    const file = path.join(dir, "web/pages", name)
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, text)
+  }
+}
+
+// Adds pages for the data of a layout, the shared data, live updates, static pages, numbers and mistakes.
+function addFeatures() {
+  addPages({
+    "team/layout.tsx": `import type { ReactNode } from "react"
+import { Link, useShared } from "@mcnaveen/solo"
+import type { LayoutProps } from "../../solo.gen"
+export default function TeamLayout({ team, children }: LayoutProps<"team"> & { children: ReactNode }) {
+  return <section><p>Team {team}, by {useShared().site}</p><Link href="/team/2">Second</Link>{children}</section>
+}`,
+    "team/member.tsx": `import type { Props } from "../../solo.gen"
+export default function Member({ name, tags }: Props<"team/member">) {
+  return <h1>Member {name} {tags.length}</h1>
+}`,
+    "live.tsx": `import { useLive } from "@mcnaveen/solo"
+import type { Props } from "../solo.gen"
+export default function Live({ count }: Props<"live">) {
+  useLive("notes")
+  return <><h1>Count {count}</h1><input aria-label="Draft" /></>
+}`,
+    "about.tsx": `import { Link } from "@mcnaveen/solo"
+import type { Props } from "../solo.gen"
+import "./about.css"
+export default function About({ made }: Props<"about">) {
+  return <><h1>About</h1><p id="made">{made}</p><Link href="/numbers">Numbers</Link> <Link href="/export">Export</Link></>
+}`,
+    "about.css": "h1 { letter-spacing: 3px }",
+    "numbers.tsx": `import { Link } from "@mcnaveen/solo"
+export default function Numbers() {
+  return <><h1>{(1234.5).toLocaleString("en-US", { style: "currency", currency: "USD" })}</h1><p>{new Date(0).toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" })}</p><Link href="/about">About</Link></>
+}`,
+    "mistake.tsx": `interface Deep { value?: { name: string } }
+
+const nameOf = (deep: Deep) => deep.value!.name
+
+export default function Mistake() {
+  const text = typeof window === "undefined" ? nameOf({}) : "Drawn in the browser"
+  return <h1>{text}</h1>
+}`,
+  })
+  edit("main.go", "type HomeProps struct", `type TeamLayout struct {
+	Team string \`json:"team"\`
+}
+
+type Member struct {
+	Name string   \`json:"name"\`
+	Tags []string \`json:"tags"\`
+}
+
+type Site struct {
+	Site string \`json:"site"\`
+}
+
+type Live struct {
+	Count int \`json:"count"\`
+}
+
+type About struct {
+	Made string \`json:"made"\`
+}
+
+type HomeProps struct`)
+  edit("main.go", "\t// The form works", `	solo.Shared(app, func(r *http.Request) (Site, error) { return Site{"Solo"}, nil })
+	solo.Layout(app, "team", func(r *http.Request) (TeamLayout, error) {
+		if r.URL.Query().Has("stranger") {
+			return TeamLayout{}, solo.Redirect("/")
+		}
+		return TeamLayout{"Blue"}, nil
+	})
+	solo.Route(app, "/team/{name}", "team/member", func(r *http.Request) (Member, solo.Page, error) {
+		return Member{Name: r.PathValue("name")}, solo.Page{Title: "Member"}, nil // Tags is nil
+	})
+	solo.Route(app, "/live", "live", func(r *http.Request) (Live, solo.Page, error) {
+		notes, err := store.all()
+		return Live{len(notes)}, solo.Page{Title: "Live"}, err
+	})
+	solo.Route(app, "/about", "about", func(r *http.Request) (About, solo.Page, error) {
+		return About{strconv.FormatInt(time.Now().UnixNano(), 10)}, solo.Page{Title: "About"}, nil
+	})
+	app.Static("/about", "/team/static")
+	app.Page("/numbers", "numbers", func(r *http.Request) (solo.Page, error) { return solo.Page{Title: "Numbers"}, nil })
+	app.Page("/mistake", "mistake", func(r *http.Request) (solo.Page, error) { return solo.Page{}, nil })
+	app.HandleFunc("GET /export", func(w http.ResponseWriter, r *http.Request) {
+		log.Print("export runs")
+		w.Write([]byte("a,b"))
+	})
+	// The form works`)
+  edit("main.go", '\t"strings"\n', '\t"strings"\n\t"time"\n')
+  edit("main.go", "\t\tsolo.Flash(", '\t\tapp.Publish("notes")\n\t\tsolo.Flash(')
+}
+
+const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: "chrome" })
 async function open(url) {
   const page = await browser.newPage()
   page.setDefaultTimeout(8000)
@@ -195,9 +292,105 @@ async function program() {
     await p.getByRole("heading", { name: "Guide two" }).waitFor()
     return full === "rgb(0, 0, 255)" && (await color()) === full
   })
+  await check("the files are compressed", async () => {
+    const script = (await (await fetch(A)).text()).match(/src="(\/assets\/client-[^"]+)"/)[1]
+    const ask = async (encoding) => {
+      const r = await fetch(A + script, { headers: { "Accept-Encoding": encoding } })
+      return { kind: r.headers.get("content-encoding"), type: r.headers.get("content-type"), text: await r.text() }
+    }
+    const [br, gz, no] = [await ask("gzip, br"), await ask("gzip"), await ask("identity")]
+    return br.kind === "br" && gz.kind === "gzip" && !no.kind && br.type.includes("javascript") && br.text === no.text && gz.text === no.text
+  })
+  await check("a link gets the page before the click, and uses it", async () => {
+    await p.goto(A + "/numbers")
+    const asked = []
+    const note = (r) => r.headers()["x-solo"] && asked.push(r.headers()["x-solo-prefetch"] ? "early" : "click")
+    p.on("request", note)
+    const loads = p.loads
+    await p.getByRole("link", { name: "About" }).hover()
+    await until(() => p.evaluate(() => document.querySelectorAll('link[rel="modulepreload"][href*="about"], link[rel="prefetch"][href*="about"]').length === 2))
+    const early = await p.locator("h1").evaluate((e) => getComputedStyle(e).letterSpacing)
+    await p.getByRole("link", { name: "About" }).click()
+    await p.getByRole("heading", { name: "About" }).waitFor()
+    p.off("request", note)
+    return asked.join() === "early" && early === "normal" && p.loads === loads && p.url() === A + "/about"
+  })
+  await check("a prefetch does not run a Go handler", async () => {
+    await p.getByRole("link", { name: "Export" }).hover()
+    await p.waitForTimeout(400)
+    return !app.text.includes("export runs") && (await (await fetch(A + "/export")).text()) === "a,b"
+  })
+  await check("a form shows the mistakes without a page load", async () => {
+    await p.goto(A)
+    const loads = p.loads
+    await p.getByLabel("Text").fill("my text")
+    await p.getByRole("button", { name: "Add note" }).click()
+    await p.getByText("Write a title.").waitFor()
+    if ((await p.getByLabel("Text").inputValue()) !== "my text") return false
+    await p.getByLabel("Title").fill("Correct")
+    await p.getByRole("button", { name: "Add note" }).click()
+    await p.getByRole("heading", { name: "Correct" }).waitFor()
+    await p.getByText("The note is saved.").waitFor()
+    if (p.loads !== loads) return false
+    await p.getByRole("link", { name: "demo-app" }).click()
+    await p.getByRole("heading", { name: "Notes" }).waitFor()
+    return (await p.getByText("The note is saved.").count()) === 0
+  })
+  await check("a form shows the mistakes without JavaScript too", async () => {
+    const q = await (await browser.newContext({ javaScriptEnabled: false })).newPage()
+    await q.goto(A)
+    await q.getByLabel("Text").fill("my text")
+    await q.getByRole("button", { name: "Add note" }).click()
+    await q.getByText("Write a title.").waitFor()
+    if (q.url() !== A + "/" || (await q.getByLabel("Text").inputValue()) !== "my text") return false
+    await q.reload()
+    return (await q.getByText("Write a title.").count()) === 0
+  })
+  await check("a layout has its own data, and the shared data is on all pages", async () => {
+    const html = await (await fetch(A + "/team/1")).text()
+    if (!html.includes("Team <!-- -->Blue<!-- -->, by <!-- -->Solo") || !html.includes("Member <!-- -->1<!-- --> <!-- -->0</h1>")) return false
+    await p.goto(A + "/team/1")
+    await p.getByRole("link", { name: "Second" }).click()
+    await p.getByRole("heading", { name: "Member 2 0" }).waitFor()
+    await p.getByText("Team Blue, by Solo").waitFor()
+    const refused = await fetch(A + "/team/1?stranger", { redirect: "manual" })
+    return refused.status === 303 && refused.headers.get("location") === "/"
+  })
+  await check("a page gets new data live, and the state stays", async () => {
+    await p.goto(A + "/live")
+    const loads = p.loads
+    const count = Number((await p.locator("h1").innerText()).split(" ")[1])
+    await p.getByLabel("Draft").fill("keep")
+    await p.waitForTimeout(300)
+    await fetch(A + "/notes", { method: "POST", body: new URLSearchParams({ title: "From another visitor" }), redirect: "manual" })
+    await p.getByRole("heading", { name: "Count " + (count + 1) }).waitFor()
+    return (await p.getByLabel("Draft").inputValue()) === "keep" && p.loads === loads
+  })
+  await check("a static page is from the build, and works as a page", async () => {
+    const made = async (at) => (await (await fetch(A + at)).text()).match(/id="made">(\d+)</)[1]
+    const [one, two, drawn] = [await made("/about"), await made("/about"), await made("/about?x=1")]
+    await p.goto(A + "/about")
+    const loads = p.loads
+    await p.getByRole("link", { name: "Numbers" }).click()
+    await p.getByRole("heading", { name: "$1,234.50" }).waitFor()
+    await p.goBack()
+    await p.getByText(one).waitFor()
+    return one === two && drawn !== one && p.loads === loads
+  })
+  await check("numbers and dates are in the server HTML", async () => {
+    const html = await (await fetch(A + "/numbers")).text()
+    return html.includes("$1,234.50</h1><p>January 1, 1970</p>")
+  })
   await check("no errors in the browser or on the server", () => {
-    if (p.problems.length) throw new Error(p.problems.join("; "))
-    if (app.text.includes("solo:")) throw new Error(app.text)
+    const problems = p.problems.filter((text) => !text.includes("422")) // the answer to a form with mistakes
+    if (problems.length) throw new Error("error: " + problems.join("; "))
+    if (app.text.includes("solo:")) throw new Error("error: " + app.text)
+  })
+  await check("the log has the file and line of a mistake, and the page still shows", async () => {
+    const q = await open(A + "/mistake")
+    await q.getByRole("heading", { name: "Drawn in the browser" }).waitFor()
+    if (!/web\/pages\/mistake\.tsx:3:\d+/.test(app.text)) throw new Error("error: " + app.text)
+    return !(await (await fetch(A + "/mistake")).text()).includes("mistake.tsx")
   })
   await check("an unknown page is a 404", async () => {
     const r = await fetch(A + "/nothing")
@@ -208,6 +401,12 @@ async function program() {
     await q.goto(A)
     await q.getByRole("link", { name: "Go has the data" }).click()
     return q.getByRole("heading", { name: "Go has the data" }).isVisible()
+  })
+  await check("the program stops after SIGTERM, also with a live page", async () => {
+    const q = await open(A + "/live")
+    await q.waitForTimeout(300)
+    app.kill("SIGTERM")
+    await until(() => app.exitCode === 0, 8000) // Go waits 5 seconds for a connection without a request
   })
 }
 
@@ -245,8 +444,23 @@ async function development() {
   await check("no errors in dev", () => {
     if (d.problems.length) throw new Error(d.problems.join("; "))
   })
+  await check("a mistake on the server shows over the page in dev, with the source", async () => {
+    const q = await open(B + "/mistake")
+    const window = q.locator("vite-error-overlay")
+    await window.waitFor()
+    const text = await window.evaluate((e) => e.shadowRoot.textContent)
+    return text.includes("web/pages/mistake.tsx:3:") && text.includes("const nameOf = (deep: Deep)")
+  })
+  await check("a change of a Go type changes the TypeScript type", async () => {
+    edit("main.go", "json:\"team\"", "json:\"group\"")
+    await until(() => readFileSync(path.join(dir, "web/solo.gen.ts"), "utf8").includes("group: string"), 20000)
+    let text = ""
+    try { execFileSync("pnpm", ["run", "check-types"], { cwd: path.join(dir, "web"), encoding: "utf8", stdio: "pipe" }) } catch (error) { text = error.stdout }
+    edit("main.go", "json:\"group\"", "json:\"team\"")
+    return text.includes("team/layout.tsx") && text.includes("'team'")
+  })
   await check("a change in Go restarts the program", async () => {
-    edit("main.go", "Go has the data", "Go has new data")
+    edit("store.go", "Go has the data", "Go has new data")
     await until(() => fetch(B).then((r) => r.text(), () => "").then((t) => t.includes("Go has new data</a>")), 20000)
   })
   await check("a page that uses window still shows, and the log says why", async () => {
@@ -278,13 +492,22 @@ try {
   edit("web/package.json", `file:${source}/react`, `file:${path.join(tmp, packed[0].filename)}`)
   run(dir, "go", "mod", "tidy")
   run(path.join(dir, "web"), "pnpm", "install", "--reporter=silent")
+  const types = readFileSync(path.join(dir, "web/solo.gen.ts"), "utf8")
+  run(dir, solo, "build")
+  await check("the starter app has the correct types file", () => readFileSync(path.join(dir, "web/solo.gen.ts"), "utf8") === types)
   addLayouts()
+  addFeatures()
+  run(dir, solo, "build")
   await check("types are correct", () => run(path.join(dir, "web"), "pnpm", "run", "check-types"))
   await check("solo new keeps a folder that has files", () => {
     try { execFileSync(solo, ["new", dir], { stdio: "ignore" }) } catch { return true }
     return false
   })
-  run(dir, solo, "build")
+  await check("solo routes and solo doctor know the app", () => {
+    const text = execFileSync(solo, ["routes"], { cwd: dir, encoding: "utf8" })
+    const health = execFileSync(solo, ["doctor"], { cwd: dir, encoding: "utf8" })
+    return /static +\/about +web\/pages\/about\.tsx +main\.About/.test(text) && /static +\/team\/static/.test(text) && !/problem|warning/.test(health)
+  })
 
   await Promise.all([program(), development()])
 } finally {

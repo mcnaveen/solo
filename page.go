@@ -3,7 +3,6 @@ package solo
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"html"
 	"net/http"
 	"strconv"
@@ -13,6 +12,11 @@ import (
 // The browser sends this header when a visitor follows a <Link>. The answer is JSON.
 const navHeader = "X-Solo"
 
+// The browser also sends this header when it gets a page before the visitor clicks.
+const prefetchHeader = "X-Solo-Prefetch"
+
+const dataStart = `<script type="application/json" id="solo-data">`
+
 // view is the data that the browser needs to draw a page.
 type view struct {
 	Component string          `json:"component"`
@@ -20,23 +24,24 @@ type view struct {
 	Title     string          `json:"title"`
 	Build     string          `json:"build"`
 	Props     json.RawMessage `json:"props"`
+	extra
+	Files []string `json:"files,omitempty"` // the code of the page, only for a prefetch
 }
 
-func (a *App) write(w http.ResponseWriter, r *http.Request, component string, p Page) {
-	props, err := json.Marshal(p.Props) // also escapes < and >, so it is safe in a script element
-	if p.Props == nil {
-		props = []byte("{}")
-	}
-	if err == nil && (len(props) == 0 || props[0] != '{') {
-		err = errors.New("the props of " + component + " are not a JSON object")
-	}
+// write sends a page. In development, the error of a loader shows over the page.
+func (a *App) write(w http.ResponseWriter, r *http.Request, component string, p Page, x extra, failed error) {
+	used := takeCookies(r, &x)
+	props, err := object(p.Props)
 	var data []byte
-	v := view{component, r.URL.RequestURI(), p.Title, a.build, props}
+	v := view{Component: component, URL: r.URL.RequestURI(), Title: p.Title, Build: a.build, Props: props, extra: x}
+	if r.Header.Get(prefetchHeader) != "" && a.dev == nil {
+		v.Files = a.assets.files(component)
+	}
 	if err == nil {
 		data, err = json.Marshal(v)
 	}
 	if err != nil {
-		a.opts.Log("solo: %s: %v", r.URL.Path, err)
+		a.opts.Log("solo: %s: %s: %v", r.URL.Path, component, err)
 		http.Error(w, "Something went wrong", http.StatusInternalServerError)
 		return
 	}
@@ -56,17 +61,25 @@ func (a *App) write(w http.ResponseWriter, r *http.Request, component string, p 
 	} else {
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		var drawn []byte
-		if draw := a.renderer(); draw != nil {
+		draw, broken := a.renderer()
+		if draw != nil {
 			if drawn, err = draw.render(v, p.Cache); err != nil {
 				// The browser draws the page instead, so the visitor still gets it.
 				a.opts.Log("solo: cannot draw %s for %s on the server: %v", component, r.URL.Path, err)
 				h.Set("X-Solo-Render", "browser")
+				broken = err
 			}
 		}
-		body = a.document(component, p, drawn, data)
+		if failed == nil {
+			failed = broken
+		}
+		body = a.document(component, p, drawn, data, failed)
 	}
 	for key, values := range p.Header {
 		h[http.CanonicalHeaderKey(key)] = append([]string(nil), values...)
+	}
+	for _, name := range used {
+		http.SetCookie(w, &http.Cookie{Name: name, Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(p.Status)
@@ -75,7 +88,7 @@ func (a *App) write(w http.ResponseWriter, r *http.Request, component string, p 
 	}
 }
 
-func (a *App) document(component string, p Page, drawn, data []byte) []byte {
+func (a *App) document(component string, p Page, drawn, data []byte, failed error) []byte {
 	var b bytes.Buffer
 	tag := func(parts ...string) { // text, value, text, value, ...
 		for i, s := range parts {
@@ -121,9 +134,13 @@ func (a *App) document(component string, p Page, drawn, data []byte) []byte {
 	}
 	b.WriteString(`</head><body><div id="solo-root">`)
 	b.Write(drawn)
-	b.WriteString(`</div><script type="application/json" id="solo-data">`)
+	b.WriteString("</div>" + dataStart)
 	b.Write(data)
-	b.WriteString("</script></body></html>\n")
+	b.WriteString("</script>")
+	if a.dev != nil {
+		b.WriteString(overlay(failed))
+	}
+	b.WriteString("</body></html>\n")
 	return b.Bytes()
 }
 
@@ -133,6 +150,11 @@ type manifest map[string]struct {
 	IsEntry bool     `json:"isEntry"`
 	CSS     []string `json:"css"`
 	Imports []string `json:"imports"`
+}
+
+func (m manifest) files(component string) []string {
+	styles, scripts := m.forPage(component)
+	return append(styles, scripts...)
 }
 
 // forPage returns the styles and scripts of one page. The first script starts the app.

@@ -11,4 +11,4 @@ go install github.com/mcnaveen/solo/cmd/solo@latest
 solo new my-app
 ```
 
-It gives `Link`, `navigate`, `refresh`, `usePage` and `ClientOnly`, and the Vite plugin `@mcnaveen/solo/vite`. See the [guide](https://github.com/mcnaveen/solo#guide).
+It gives `Link`, `useForm`, `useLive`, `useShared`, `usePage`, `navigate`, `refresh` and `ClientOnly`, and the Vite plugin `@mcnaveen/solo/vite`. See the [guide](https://github.com/mcnaveen/solo#guide).

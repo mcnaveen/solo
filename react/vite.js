@@ -37,6 +37,7 @@ export default function solo() {
               outDir: "dist/ssr",
               target: "es2021",
               minify: true,
+              sourcemap: "hidden",
               copyPublicDir: false,
               rollupOptions: { input: serverEntry, output: { format: "iife", codeSplitting: false, entryFileNames: "ssr.js" } },
             },
@@ -57,10 +58,22 @@ export default function solo() {
       return `export default ${JSON.stringify(file.startsWith("..") ? "/@fs" + id : "/" + file)}`
     },
 
+    // The program needs only the places in the map, and not the source of the app.
+    generateBundle(_, bundle) {
+      if (this.environment.name !== "ssr" || devBuild) return
+      for (const file of Object.values(bundle)) {
+        if (file.type !== "asset" || !file.fileName.endsWith(".map")) continue
+        const map = JSON.parse(String(file.source))
+        delete map.sourcesContent
+        file.source = JSON.stringify(map)
+      }
+    },
+
     transform(code, id) {
       // Go escapes text much faster than the JavaScript engine in Go does.
       if (this.environment.name === "ssr" && id.includes("react-dom-server")) {
-        return code.replaceAll("function escapeTextForBrowser(text) {", "function escapeTextForBrowser(text) { return globalThis.__soloEscape(text);")
+        // The lines stay the same, so the source map does too.
+        return { code: code.replaceAll("function escapeTextForBrowser(text) {", "function escapeTextForBrowser(text) { return globalThis.__soloEscape(text);"), map: null }
       }
     },
 
