@@ -1,6 +1,6 @@
 # Solo
 
-![Solo: Go and React, one program](.github/og.png)
+![Solo: a web framework for Go and React, one program](.github/og.png)
 
 > **Beta (0.1.0-beta.1).** The API can change in every version. Use it for experiments and small projects, not for work that must not fail.
 
